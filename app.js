@@ -557,8 +557,11 @@
       <section class="screen">
         <div class="topbar">
           <a class="text-btn" href="#/">Back</a>
-          ${wish ? `<button class="text-btn w-save" data-action="w-export" ${total ? '' : 'disabled'}>${SAVE_ICON}save</button>`
-            : `<span class="kind-tag">${k.label}</span>`}
+          <span class="top-btns">
+            ${wish ? '' : `<span class="kind-tag">${k.label}</span>`}
+            <button class="text-btn w-save" data-action="share-list" ${total ? '' : 'disabled'} aria-label="Share as text" title="Share as text">${SHARE_ICON}${wish ? 'share' : ''}</button>
+            ${wish ? `<button class="text-btn w-save" data-action="w-export" ${total ? '' : 'disabled'}>${SAVE_ICON}save</button>` : ''}
+          </span>
         </div>
         <div class="hero">
           <div class="hero-art">${DOODLES[k.id]}</div>
@@ -953,6 +956,7 @@
   const CLIP = icon24('<path d="M20 11.5l-7.6 7.6a5 5 0 0 1-7.1-7.1l8.1-8.1a3.3 3.3 0 0 1 4.7 4.7l-8.1 8.1a1.7 1.7 0 0 1-2.4-2.4l7.4-7.4"/>'); // attach a photo or link
   const OUT = icon24('<path d="M8 16L16 8 M9.5 8H16v6.5"/>'); // "opens elsewhere"
   const SAVE_ICON = icon24('<path d="M12 4v11 M7.5 10.5L12 15l4.5-4.5 M5 19.5h14"/>');
+  const SHARE_ICON = icon24('<path d="M12 14.5V4 M8 7.5l4-4 4 4 M8.5 10.5H6v9h12v-9h-2.5"/>');
   const SMALL_TICK = icon24('<path d="M5 12.5l4.5 4.5L19 7"/>');
   const ADD_ICONS = {
     photo: icon24('<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 16l5-5 4 4 3-3 6 5"/><circle cx="16" cy="9" r="1.5"/>'),
@@ -1367,7 +1371,112 @@
   const host = s => { try { return new URL(linkUrl(s)).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
 
   // pasting a whole recipe: strip bullets and "1." / "step 2:" off the front of each line
-  const cleanLine = s => s.replace(/^\s*(?:[-–•*·▢☐□✓✔]|\d+[.)](?!\d)|step\s*\d+\s*[:.)-]?)\s*/i, '').trim();
+  // (lines copied out of a WhatsApp chat start with "[28/11/2026, 10:23] Mia: ", so that goes too)
+  const cleanLine = s => unchat(s).replace(/^\s*(?:[-–•*·▢☐□✓✔]|\d+[.)](?!\d)|step\s*\d+\s*[:.)-]?)\s*/i, '').trim();
+
+  // ---------- plain text in and out: WhatsApp, Notes, Messages ----------
+
+  // "[28/11/2026, 10:23:05] Mia: milk" (iPhone) · "28/11/2026, 10:23 pm - Mia: milk" (Android), and the invisible marks WhatsApp adds
+  const WA_STAMP = /^\[?\d{1,4}[\/.-]\d{1,2}[\/.-]\d{1,4},?\s+\d{1,2}[:.]\d{2}(?:[:.]\d{2})?\s*(?:[ap]\.?\s?m\.?)?\]?\s*(?:[-–]\s*)?(?:[^:]{1,40}:\s)?/i;
+  const unchat = s => s.replace(/[‎‏‪-‮﻿]/g, '').replace(WA_STAMP, '');
+
+  // one pasted line → an item: bullets, checkboxes and ~strikes~ off, and ticked boxes stay ticked
+  function parseLine(raw) {
+    let s = unchat(raw).trim();
+    let done = false;
+    const box = s.match(/^(?:[-*+]\s*)?\[( |x|X|✓)?\]\s*/) || s.match(/^(?:[☐□▢⬜◻◯○◦☑✅✓✔☒✗✘])️?\s*/u);
+    if (box) {
+      done = /[xX✓☑✅✔☒✗✘]/u.test(box[0]);
+      s = s.slice(box[0].length);
+    }
+    s = s.replace(/^\*([^*]+)\*$/, '$1').replace(/^_([^_]+)_$/, '$1').trim(); // WhatsApp *bold* and _italic_
+    s = s.replace(/^(?:[-–—•*·▪▫►▸‣⁃→]|🔸|🔹|\d+[.)](?!\d))️?\s*/u, '').trim();
+    const strike = s.match(/^~+(.+?)~+$/);
+    if (strike) { s = strike[1].trim(); done = true; }
+    return s ? { t: s, done } : null;
+  }
+  // "Produce:" on a line of its own starts a group
+  const groupLine = raw => {
+    const m = unchat(raw).trim().replace(/^[*_]+|[*_]+$/g, '').match(/^([^:]{1,30}):$/);
+    return m ? m[1].trim() : null;
+  };
+
+  // pasted lines → items in the group they were pasted into, or in their own "Name:" groups
+  function pasteIntoList(l, sec, lines) {
+    let into = sec, n = 0;
+    lines.forEach(raw => {
+      const g = groupLine(raw);
+      if (g) {
+        into = l.sections.find(s => s.name.toLowerCase() === g.toLowerCase());
+        if (!into) { into = { id: uid(), name: g, items: [] }; l.sections.push(into); }
+        return;
+      }
+      const p = parseLine(raw);
+      if (!p) return;
+      let item = { id: uid(), text: p.t.slice(0, 80), done: p.done, doneAt: p.done ? Date.now() : null };
+      if (l.kind === 'wish') {
+        const url = (p.t.match(/(?:https?:\/\/|www\.)\S+/i) || [])[0];
+        const name = url ? p.t.replace(url, '').replace(/^[\s—–:|-]+|[\s—–:|-]+$/g, '') : '';
+        const fromLink = url && !name ? wishFromLink(url) : null;
+        if (fromLink) item = { ...item, text: fromLink.text, link: fromLink.link };
+        else if (url && linkUrl(url)) item = { ...item, text: name.slice(0, 80), link: linkUrl(url) };
+      }
+      into.items.push(item);
+      n++;
+    });
+    return n;
+  }
+
+  // a list as text: ☐ still to do · ☑ ticked, groups as "Name:", wishes with their links
+  function listText(l) {
+    const groups = l.sections.filter(s => s.items.length);
+    const out = [l.name];
+    groups.forEach(s => {
+      out.push('');
+      if (groups.length > 1) out.push(s.name + ':');
+      s.items.forEach(i => {
+        const url = linkUrl(i.link);
+        out.push(`${i.done ? '☑' : '☐'} ${i.text}${url ? ' — ' + url : ''}`);
+      });
+    });
+    return out.join('\n');
+  }
+
+  function recipeText(r) {
+    const out = [r.name || 'a recipe'];
+    const meta = [r.time && `⏱ ${r.time}`, r.serves && `serves ${r.serves}`].filter(Boolean).join(' · ');
+    if (meta) out.push(meta);
+    if (linkUrl(r.link)) out.push(linkUrl(r.link));
+    const ings = r.ings.filter(x => x.t.trim());
+    const steps = r.steps.filter(x => x.t.trim());
+    if (ings.length) out.push('', 'Ingredients:', ...ings.map(x => `• ${x.t.trim()}`));
+    if (steps.length) out.push('', 'Method:', ...steps.map((x, i) => `${i + 1}. ${x.t.trim()}`));
+    if ((r.notes || '').trim()) out.push('', 'Notes:', r.notes.trim());
+    return out.join('\n');
+  }
+
+  const noteText = n => [n.title.trim(), n.stamp ? stampLabel(n.stamp) : '', n.body.trim()].filter(Boolean).join('\n\n');
+
+  // the phone's share sheet (WhatsApp, Notes, Messages…), or the clipboard where there isn't one
+  async function shareText(title, text) {
+    if (!text.trim()) return;
+    sfx('tap');
+    if (coarse && navigator.share) {
+      try { await navigator.share({ title, text }); return; } catch (e) { if (e && e.name === 'AbortError') return; }
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('copied ✿ paste it anywhere');
+    } catch (e) {
+      const ta = Object.assign(document.createElement('textarea'), { value: text });
+      ta.style.cssText = 'position:fixed;opacity:0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      toast(ok ? 'copied ✿ paste it anywhere' : 'couldn’t copy that, sorry');
+    }
+  }
 
   // drop recipes and notes that were started but never written in, and empty rows
   function tidyBook() {
@@ -1503,7 +1612,10 @@
       <section class="screen recipe">
         <div class="topbar">
           <a class="text-btn" href="#/book">Back</a>
-          <span class="kind-tag">recipe</span>
+          <span class="top-btns">
+            <span class="kind-tag">recipe</span>
+            <button class="text-btn w-save" data-action="b-share" ${r.name || r.ings.length || r.steps.length ? '' : 'disabled'} aria-label="Share as text" title="Share as text">${SHARE_ICON}</button>
+          </span>
         </div>
         ${r.photo
           ? `<div class="r-photo"><img data-photo="${esc(r.photo.p)}" alt="" draggable="false" style="aspect-ratio:${Math.min(1.25, Math.max(.6, 1 / r.photo.a)).toFixed(3)}">
@@ -1733,7 +1845,10 @@
       <section class="screen note t-${n.tint} ${n.paper === 'blank' ? '' : 'dots'}">
         <div class="topbar">
           <a class="text-btn" href="#/book">Back</a>
-          <span class="kind-tag">${n.body || n.title ? 'edited ' + shortDate(n.updated) : 'new note'}</span>
+          <span class="top-btns">
+            <span class="kind-tag">${n.body || n.title ? 'edited ' + shortDate(n.updated) : 'new note'}</span>
+            <button class="text-btn w-save" data-action="b-share" ${n.body.trim() || n.title.trim() ? '' : 'disabled'} aria-label="Share as text" title="Share as text">${SHARE_ICON}</button>
+          </span>
         </div>
         ${n.stamp ? `<label class="n-stamp">${stampLabel(n.stamp)}<input type="date" data-field="n-stamp" value="${n.stamp}" aria-label="Date"></label>` : ''}
         <input class="title-input" data-field="n-title" value="${esc(n.title)}" maxlength="60" placeholder="title" aria-label="Title">
@@ -1914,6 +2029,10 @@
       }
       case 'b-tint':
         sfx('tap'); n.tint = t.dataset.tint; touch(n); render(); return;
+      case 'b-share':
+        if (r) shareText(r.name || 'a recipe', recipeText(r));
+        else if (n) shareText(n.title || 'a note', noteText(n));
+        return;
       case 'b-del-note':
         if ((n.body.trim() || n.photos.length) && !confirm('Delete this note? This can’t be undone.')) return;
         n.photos.forEach(x => { R.photos.del(x.p); if (x.s) R.photos.del(x.s); });
@@ -2547,6 +2666,9 @@
         list.sections.forEach(s => { s.items = s.items.filter(i => !i.done || repeats(list, i) || dropPhoto(i)); });
         save(); render();
         break;
+      case 'share-list':
+        shareText(list.name, listText(list));
+        break;
       case 'del-list':
         if (!confirm(`Delete “${list.name}”? This can’t be undone.`)) return;
         sfx('poof');
@@ -3001,7 +3123,25 @@
   });
 
   // pasting a few lines into "add an ingredient / step" adds one row per line
+  // and pasting a list from Notes or a WhatsApp chat into a list adds one item per line
   app.addEventListener('paste', e => {
+    const listForm = e.target.closest('form[data-form="add-item"]');
+    if (listForm && e.clipboardData) {
+      const raw = e.clipboardData.getData('text').split(/\r?\n/).filter(x => x.trim());
+      if (raw.length < 2) return;
+      e.preventDefault();
+      const l = currentList();
+      const secId = listForm.closest('[data-sec]').dataset.sec;
+      const n = pasteIntoList(l, l.sections.find(s => s.id === secId), raw);
+      if (!n) return;
+      save();
+      sfx('pop');
+      hop = true;
+      pendingFocus = `[data-sec="${secId}"] .add-row input`;
+      render();
+      toast(`added ${n} ${l.kind === 'wish' ? (n === 1 ? 'wish' : 'wishes') : n === 1 ? 'thing' : 'things'} ✿`);
+      return;
+    }
     const form = e.target.closest('form[data-form="r-add"]');
     if (!form || !e.clipboardData) return;
     const lines = e.clipboardData.getData('text').split(/\r?\n/).map(cleanLine).filter(Boolean);

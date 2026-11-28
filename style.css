@@ -1271,6 +1271,7 @@ button.cell:active { background: var(--blob); }
 .w-save { display: inline-flex; align-items: center; gap: 4px; }
 .w-save svg { width: 19px; height: 19px; }
 .w-save:disabled { opacity: .35; cursor: default; }
+.top-btns { display: inline-flex; align-items: center; gap: 12px; }
 
 /* a tiny polaroid of the wish */
 .w-thumb {
